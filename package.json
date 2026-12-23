@@ -26,12 +26,12 @@
   "dependencies": {
     "@astrojs/mdx": "^4.3.4",
     "@astrojs/starlight": "^0.35.2",
-    "astro": "^5.6.1",
+    "astro": "^7.4.7",
     "astro-mermaid": "^1.0.4",
     "isomorphic-dompurify": "^2.35.0",
     "marked": "^17.0.1",
-    "mermaid": "^11.10.1",
-    "sharp": "^0.34.2",
+    "mermaid": "^11.16.1",
+    "sharp": "^0.35.5",
     "starlight-links-validator": "0.19.2"
   },
   "devDependencies": {
@@ -43,6 +43,6 @@
     "remark-frontmatter": "5.0.0",
     "remark-mdx": "3.1.0",
     "remark-preset-lint-recommended": "7.0.1",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.11"
   }
 }
