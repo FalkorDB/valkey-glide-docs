@@ -221,7 +221,7 @@ The pool runs a background monitor that reclaims borrowed clients when they have
 * The monitor scans at half the timeout interval (e.g., every 2.5 minutes with the default 5-minute timeout).
 * A borrowed client is reclaimed if no command has been sent to it within the threshold.
 * The inactivity timer resets on every command sent to the borrowed client.
-* Blocking commands (`BLPOP`, `BRPOP`, `XREAD BLOCK`, etc.) are automatically detected and excluded from reclaim.
+* Blocking commands (`BLPOP`, `BRPOP`, `XREAD BLOCK`, etc., and the long-running [FalkorDB graph commands](/concepts/client-features/command-routing/#falkordb-graph-commands) such as `GRAPH.QUERY`) are automatically detected and excluded from reclaim.
 * When a client is reclaimed, the connection is discarded and a fresh one is created on the next `acquire()`. Later commands on the reclaimed client fail with a closing error.
 
 ### Configure a Custom Timeout

@@ -34,3 +34,9 @@ To avoid the crash, build the application with a larger MUSL thread stack:
 ```bash
 go build -ldflags='-extldflags=-Wl,-z,stack-size=262144' ./...
 ```
+
+## Replies nested more than 100 levels deep
+
+GLIDE's reply parser accepts replies nested up to 100 levels of arrays, maps and sets. A deeper reply, for example from a Lua script that returns nested tables, fails only its own request, or its whole batch, with a request error saying that the command ran on the server. Other requests and the connection are unaffected. Sending the command again runs it again. In a transaction, the `EXEC` reply adds one level. Before 2.8, such a reply closed the connection and failed every request in flight on it.
+
+A [FalkorDB](https://docs.falkordb.com/) graph query reply in the compact form uses two levels for each nested list or map, so a graph value can nest at most 48 lists or maps. Making the limit configurable is tracked in issue [#8431](https://github.com/valkey-io/valkey-glide/issues/8431).
