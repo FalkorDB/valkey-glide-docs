@@ -49,6 +49,29 @@ Round-robin distributes requests, not measured CPU utilization. Concurrency, ret
 
 In standalone mode, AZ Affinity uses local replicas, then any available replicas, then the primary. AZ Affinity Replicas and Primary uses local replicas, then the local primary, but its final fallback rotates across **all** available primary and replica nodes. AZ Affinity All Nodes rotates equally across local primary and replicas, then all available nodes if no local node is available. Thus, equal local-primary participation alongside local replicas is new with AZ Affinity All Nodes; including the primary in the final standalone fallback pool is not.
 
+## FalkorDB Graph Commands
+
+GLIDE routes the [FalkorDB](https://docs.falkordb.com/) graph commands, sent as [custom commands](/concepts/client-features/custom-commands/), by what each one does. A command on one graph goes to the primary that owns the graph key's slot, like any keyed write. The commands below route differently:
+
+| Command                             | Cluster client                                                       | Standalone client                                                       |
+| ----------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `GRAPH.RO_QUERY`                    | Follows the read strategy, among the nodes of the graph key's slot   | Follows the read strategy                                               |
+| `GRAPH.LIST`                        | Every primary; the replies are merged into one list                  | Follows the read strategy                                               |
+| `GRAPH.CONFIG GET`                  | A random node                                                        | Follows the read strategy                                               |
+| `GRAPH.CONFIG SET`                  | Every node, replicas included; fails unless every node succeeds      | The primary and every replica the client knows; fails unless all succeed |
+| `GRAPH.UDF LOAD`, `DELETE`, `FLUSH` | Every primary; fails unless every primary succeeds                   | The primary                                                             |
+| `GRAPH.UDF LIST`                    | A random primary                                                     | The primary                                                             |
+
+A standalone client in [read-only mode](/how-to/client-initialization/#standalone-read-only-mode) accepts `GRAPH.RO_QUERY`, `GRAPH.LIST`, `GRAPH.CONFIG GET` and `GRAPH.CONFIG SET`, and rejects the other graph commands.
+
+In a cluster, a graph write that fails with an I/O error that doesn't show whether it reached the server is returned as an error instead of being sent again, because it may have run.
+
+`GRAPH.QUERY`, `GRAPH.RO_QUERY`, `GRAPH.EXPLAIN`, `GRAPH.PROFILE`, `GRAPH.MEMORY` and `GRAPH.RECORD` are blocking commands, as FalkorDB flags them, and GLIDE treats them like `BLPOP`: they log no slow-response warning, the [client pool](/how-to/client-pool/)'s abandon monitor doesn't reclaim a client running one, and after an I/O error, a timeout or a dropped connection, the pooled client or [isolated scope](/how-to/isolated-scope/) connection is discarded rather than reused. The request timeout still applies.
+
+<Aside type="note">
+  Before 2.8, no graph command had a routing entry: a cluster client hashed the command's first argument, which for a subcommand such as `GRAPH.CONFIG SET` is the word `SET`. `GRAPH.RO_QUERY` always went to a primary, `GRAPH.LIST` returned one random node's graphs, read-only clients rejected every graph command, and the six blocking commands were handled as ordinary commands.
+</Aside>
+
 ## Automatic Redirect Handling (MOVED and ASK)
 
 In a Valkey cluster, slots can move between nodes during failovers, scaling operations, or rebalancing. When a command is sent to a node that no longer owns the target slot, the server responds with a redirect error rather than executing the command. GLIDE handles these redirects automatically.
