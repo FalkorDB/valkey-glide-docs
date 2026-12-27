@@ -90,12 +90,39 @@ result = await glide_graph.ro_query(
 print(result.rows[0])  # [[1, 2.5, 'x', True, None], {'a': 1, 'b': [2]}]
 ```
 
+## Parameters
+
+Pass values as parameters rather than writing them into the query: `params=` is a mapping, and the query refers to each entry as `$name`. A parameter can be `None`, a `bool`, an `int` in the 64-bit range, a `float`, a `str`, a `list` or `tuple`, or a mapping with `str` keys, nested up to 100 levels. If the query has a syntax error, FalkorDB's message shows the query with `CYPHER …` in place of the parameters, so it doesn't quote their values.
+
+```python
+result = await glide_graph.ro_query(
+    client,
+    "social",
+    "MATCH (p:Person) WHERE p.age > $min RETURN p.name",
+    params={"min": 26},
+)
+print(result.rows)  # [['Alice']]
+```
+
+## Server timeout
+
+`server_timeout=` sets FalkorDB's `TIMEOUT` for the query, in milliseconds. FalkorDB stops a read that runs longer, and the call fails with FalkorDB's error, a `RequestError`. The client then waits for that timeout plus 0.5 s instead of its request timeout.
+
+```python
+result = await glide_graph.ro_query(
+    client, "social", "MATCH (p:Person) RETURN count(p)", server_timeout=1000
+)
+print(result.rows)  # [[2]]
+```
+
+FalkorDB enforces a write's timeout only when the server sets `TIMEOUT_DEFAULT` or `TIMEOUT_MAX`, so a write can still commit after the client gave up.
+
 ## Errors and limits
 
 * **A value the client can't decode.** A query that returns a value this client version has no type for, such as a point, fails with a `RequestError` that gives the cell's row and column by position, counting from 1. The query has already run on the server by then, so a write is applied even though the call failed. Return the value's parts instead (`p.latitude`, `p.longitude`).
 * **Error messages never quote your data.** Errors name positions, not values or column names, which can hold user data.
 * **Nesting.** A value can nest at most 48 lists or maps. A deeper one fails only that call, with a `RequestError`, after the query has run on the server.
-* **Timeouts.** A call waits for the client's request timeout. A longer query fails with a `TimeoutError` while it keeps running on the server, so a write's outcome is then unknown. Use a client with a larger request timeout for long queries.
+* **Timeouts.** Without `server_timeout=`, a call waits for the client's request timeout. A query that outlasts the client's wait fails with a `TimeoutError` while it keeps running on the server, so a write's outcome is then unknown.
 * **NUL bytes.** A graph name or a query that holds a NUL byte is refused before anything is sent, since FalkorDB would cut it there.
 * **Batches and transactions.** Graph queries can't be added to a batch yet; send raw `GRAPH.*` commands in a batch instead. While a raw `MULTI` is open on the client, a graph call fails.
 
