@@ -11,7 +11,7 @@ GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUER
 
 ## Requirements
 
-FalkorDB must be loaded into the Valkey server. See [FalkorDB's documentation](https://docs.falkordb.com/) for how to run it.
+FalkorDB 6.2.0 or later must be loaded into the Valkey server. See [FalkorDB's documentation](https://docs.falkordb.com/) for how to run it. The client sends `SCHEMA_HASH` with every typed query to learn the graph's label, relationship type and property names; an older FalkorDB ignores it, and the call fails with "server does not support SCHEMA\_HASH; FalkorDB 6.2.0 or later is required" after the query ran.
 
 | Client | Module | Since |
 | ------ | ------ | ----- |
@@ -82,6 +82,9 @@ FalkorDB values map to Python values as follows:
 | double | `float` |
 | list | `list` |
 | map | `dict`, in the server's key order |
+| node | `Node(id, labels, properties)` |
+| edge | `Edge(id, relationship_type, source, destination, properties)` |
+| path | `Path(nodes, edges)` |
 
 ```python
 result = await glide_graph.ro_query(
@@ -116,6 +119,31 @@ print(result.rows)  # [[2]]
 ```
 
 FalkorDB enforces a write's timeout only when the server sets `TIMEOUT_DEFAULT` or `TIMEOUT_MAX`, so a write can still commit after the client gave up.
+
+## Nodes, edges and paths
+
+A query can return nodes, edges (relationships) and paths. `Node`, `Edge` and `Path` are frozen dataclasses, exported from `glide` and `glide_sync`. They compare by value and can be copied and pickled.
+
+* A node has an `id`, its `labels` and its `properties`. An edge has an `id`, its `relationship_type`, the IDs of its `source` and `destination` nodes, and its `properties`.
+* `properties` is a dict in the graph's property-key order: the order in which each key first appeared anywhere in the graph, not the order the query wrote them.
+* A path has its `nodes` and `edges`, one fewer. `segments()` yields each edge with the nodes it joins in the path. A path can follow an edge backwards, so check `source` for the edge's own direction.
+* An ID can be sent back as a parameter. The server reuses the IDs of deleted nodes and edges, so an ID names an entity only until it is deleted.
+
+```python
+result = await glide_graph.ro_query(
+    client, "social", "MATCH p = (a:Person)-[k:KNOWS]->(b:Person) RETURN a, k, p"
+)
+a, k, p = result.rows[0]
+print(a)  # Node(id=0, labels=['Person'], properties={'name': 'Alice', 'age': 30})
+print(k.relationship_type, k.properties, k.source == a.id)  # KNOWS {'since': 2020} True
+for start, edge, end in p.segments():
+    print(start.properties["name"], edge.relationship_type, end.properties["name"])  # Alice KNOWS Bob
+
+result = await glide_graph.ro_query(
+    client, "social", "MATCH (n) WHERE id(n) = $id RETURN n.name", params={"id": a.id}
+)
+print(result.rows)  # [['Alice']]
+```
 
 ## Errors and limits
 
