@@ -211,6 +211,7 @@ export default defineConfig({
               items: [
                 "how-to/modules-api/json-module",
                 "how-to/modules-api/search-module",
+                "how-to/modules-api/graph-module",
               ],
             },
           ],

@@ -1,0 +1,108 @@
+---
+title: Working With FalkorDB Graphs
+description: Learn how to run typed FalkorDB graph queries with GLIDE.
+---
+
+import { ClientTab, ClientTabs } from '@components/client-tabs';
+
+[FalkorDB](https://www.falkordb.com/) is a graph database that runs as a module on Valkey. Its commands start with `GRAPH.`: a query is written in [Cypher](https://docs.falkordb.com/cypher/) and runs on a named graph, which is stored under a key.
+
+GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
+
+## Requirements
+
+FalkorDB must be loaded into the Valkey server. See [FalkorDB's documentation](https://docs.falkordb.com/) for how to run it.
+
+| Client | Module | Since |
+| ------ | ------ | ----- |
+| Python (async and sync) | `glide_graph` | 2.8 |
+
+The Rust client has the same queries as `graph_query` and `graph_ro_query`; see its crate documentation. The other clients can send graph commands with [custom commands](/concepts/client-features/custom-commands/), which return FalkorDB's raw reply.
+
+## Running a query
+
+`query` sends `GRAPH.QUERY`, which can read and write. `ro_query` sends `GRAPH.RO_QUERY`, which FalkorDB refuses to run if the query writes; in a cluster, a read-only query can go to a replica when the client's read setting allows it. Both take the client, the graph's name and the query.
+
+<ClientTabs>
+  <ClientTab slot="python">
+    ```python
+    from glide import GlideClient, GlideClientConfiguration, NodeAddress, glide_graph
+
+    # Both standalone and cluster mode are supported
+    config = GlideClientConfiguration([NodeAddress("localhost", 6379)])
+    client = await GlideClient.create(config)
+
+    result = await glide_graph.query(
+        client,
+        "social",
+        "CREATE (:Person {name: 'Alice', age: 30})-[:KNOWS {since: 2020}]->(:Person {name: 'Bob', age: 25})",
+    )
+    print(result.statistics.nodes_created)  # 2
+    print(result.statistics.relationships_created)  # 1
+
+    result = await glide_graph.ro_query(
+        client,
+        "social",
+        "MATCH (p:Person) RETURN p.name AS name, p.age AS age ORDER BY p.age",
+    )
+    print(result.columns)  # ['name', 'age']
+    for name, age in result:  # iterating a result iterates its rows
+        print(name, age)  # Bob 25, then Alice 30
+    print(result.as_dicts())  # [{'name': 'Bob', 'age': 25}, {'name': 'Alice', 'age': 30}]
+    ```
+
+    The synchronous client has the same functions, without `await`:
+
+    ```python
+    from glide_sync import GlideClient, GlideClientConfiguration, NodeAddress, glide_graph
+
+    client = GlideClient.create(GlideClientConfiguration([NodeAddress("localhost", 6379)]))
+    result = glide_graph.query(client, "social", "UNWIND range(1, 3) AS n RETURN n")
+    print([row[0] for row in result])  # [1, 2, 3]
+    ```
+  </ClientTab>
+</ClientTabs>
+
+## Reading the result
+
+A result has three parts:
+
+* `columns`: the column names, in the order of the `RETURN` clause.
+* `rows`: every row, as a list of values in column order. The whole result is decoded before the call returns.
+* `statistics`: FalkorDB's counters, such as `nodes_created`, `properties_set` and `relationships_deleted`, plus `cached_execution`, `internal_execution_time` and the raw `lines`.
+
+FalkorDB values map to Python values as follows:
+
+| FalkorDB | Python |
+| -------- | ------ |
+| null | `None` |
+| string | `str` |
+| integer | `int` |
+| boolean | `bool` |
+| double | `float` |
+| list | `list` |
+| map | `dict`, in the server's key order |
+
+```python
+result = await glide_graph.ro_query(
+    client, "social", "RETURN [1, 2.5, 'x', true, null] AS list, {a: 1, b: [2]} AS map"
+)
+print(result.rows[0])  # [[1, 2.5, 'x', True, None], {'a': 1, 'b': [2]}]
+```
+
+## Errors and limits
+
+* **A value the client can't decode.** A query that returns a value this client version has no type for, such as a point, fails with a `RequestError` that gives the cell's row and column by position, counting from 1. The query has already run on the server by then, so a write is applied even though the call failed. Return the value's parts instead (`p.latitude`, `p.longitude`).
+* **Error messages never quote your data.** Errors name positions, not values or column names, which can hold user data.
+* **Nesting.** A value can nest at most 48 lists or maps. A deeper one fails only that call, with a `RequestError`, after the query has run on the server.
+* **Timeouts.** A call waits for the client's request timeout. A longer query fails with a `TimeoutError` while it keeps running on the server, so a write's outcome is then unknown. Use a client with a larger request timeout for long queries.
+* **NUL bytes.** A graph name or a query that holds a NUL byte is refused before anything is sent, since FalkorDB would cut it there.
+* **Batches and transactions.** Graph queries can't be added to a batch yet; send raw `GRAPH.*` commands in a batch instead. While a raw `MULTI` is open on the client, a graph call fails.
+
+## Raw graph commands
+
+`GRAPH.*` commands sent with [custom commands](/concepts/client-features/custom-commands/) keep FalkorDB's raw replies and work on every client. Use them for the commands the module doesn't have yet, such as `GRAPH.DELETE`, `GRAPH.EXPLAIN` and `GRAPH.LIST`. See [command routing](/concepts/client-features/command-routing/) for where each one is sent in a cluster.
+
+```python
+await client.custom_command(["GRAPH.DELETE", "social"])
+```
