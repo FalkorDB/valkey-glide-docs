@@ -7,7 +7,7 @@ import { ClientTab, ClientTabs } from '@components/client-tabs';
 
 [FalkorDB](https://www.falkordb.com/) is a graph database that runs as a module on Valkey. Its commands start with `GRAPH.`: a query is written in [Cypher](https://docs.falkordb.com/cypher/) and runs on a named graph, which is stored under a key.
 
-GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
+GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`, and for listing graphs and FalkorDB's settings. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
 
 ## Requirements
 
@@ -145,6 +145,35 @@ result = await glide_graph.ro_query(
 print(result.rows)  # [['Alice']]
 ```
 
+## Listing graphs and changing settings
+
+`list` returns the names of the graphs (`GRAPH.LIST`). A cluster client asks every primary and merges their lists.
+
+`config_get` reads one FalkorDB setting (`GRAPH.CONFIG GET`), such as `TIMEOUT_DEFAULT`: an `int`, or `bytes` for a text setting. `config_get_all` reads every setting into a dict by name. `config_set` changes a setting; it takes an `int`, a `str` or `bytes`, and refuses a `bool` with a `TypeError` rather than send it as `1`.
+
+```python
+print(await glide_graph.list(client))  # [b'social']
+print(await glide_graph.config_get(client, "TIMEOUT_DEFAULT"))  # 0
+print((await glide_graph.config_get_all(client))[b"CACHE_SIZE"])  # 25
+await glide_graph.config_set(client, "TIMEOUT_DEFAULT", 1000)
+print(await glide_graph.config_get(client, "TIMEOUT_DEFAULT"))  # 1000
+```
+
+FalkorDB doesn't replicate its settings, and a restarted node goes back to its module arguments:
+
+* `config_set` changes every node, replicas included. If a node refuses, the call raises, but the nodes that accepted keep the new value. A setting that can't change at run time, such as `THREAD_COUNT`, raises a `RequestError`.
+* `config_get` and `config_get_all` read a random node of a cluster.
+* On a cluster client, `route=` picks the nodes. Under a multi-node route, `config_get` returns a dict from each node's address to its value. A standalone client ignores `route=`.
+
+```python
+from glide import AllNodes
+
+values = await glide_graph.config_get(cluster_client, "TIMEOUT_DEFAULT", route=AllNodes())
+print(values)  # {b'127.0.0.1:7000': 1000, b'127.0.0.1:7001': 1000, ...}
+```
+
+`config_get` reads one setting: `"*"` raises a `RequestError` that points to `config_get_all`.
+
 ## Errors and limits
 
 * **A value the client can't decode.** A query that returns a value this client version has no type for, such as a point, fails with a `RequestError` that gives the cell's row and column by position, counting from 1. The query has already run on the server by then, so a write is applied even though the call failed. Return the value's parts instead (`p.latitude`, `p.longitude`).
@@ -156,7 +185,7 @@ print(result.rows)  # [['Alice']]
 
 ## Raw graph commands
 
-`GRAPH.*` commands sent with [custom commands](/concepts/client-features/custom-commands/) keep FalkorDB's raw replies and work on every client. Use them for the commands the module doesn't have yet, such as `GRAPH.DELETE`, `GRAPH.EXPLAIN` and `GRAPH.LIST`. See [command routing](/concepts/client-features/command-routing/) for where each one is sent in a cluster.
+`GRAPH.*` commands sent with [custom commands](/concepts/client-features/custom-commands/) keep FalkorDB's raw replies and work on every client. Use them for the commands the module doesn't have yet, such as `GRAPH.DELETE` and `GRAPH.EXPLAIN`. See [command routing](/concepts/client-features/command-routing/) for where each one is sent in a cluster.
 
 ```python
 await client.custom_command(["GRAPH.DELETE", "social"])
