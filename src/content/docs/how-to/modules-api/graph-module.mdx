@@ -7,7 +7,7 @@ import { ClientTab, ClientTabs } from '@components/client-tabs';
 
 [FalkorDB](https://www.falkordb.com/) is a graph database that runs as a module on Valkey. Its commands start with `GRAPH.`: a query is written in [Cypher](https://docs.falkordb.com/cypher/) and runs on a named graph, which is stored under a key.
 
-GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`, and for listing graphs and FalkorDB's settings. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
+GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`, and for listing graphs, FalkorDB's settings and user-defined functions. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
 
 ## Requirements
 
@@ -173,6 +173,55 @@ print(values)  # {b'127.0.0.1:7000': 1000, b'127.0.0.1:7001': 1000, ...}
 ```
 
 `config_get` reads one setting: `"*"` raises a `RequestError` that points to `config_get_all`.
+
+## User-defined functions
+
+FalkorDB can run functions written in JavaScript, grouped in named libraries (`GRAPH.UDF`). A query calls one as `library.function(...)`.
+
+`udf_load` loads a library from its script. Loading a name that is already loaded raises FalkorDB's error unless you pass `replace=True`. `udf_list` returns a `GraphUdfLibrary` for each library, in load order: its `name`, its `functions`, and its `code` when you pass `with_code=True`. `library=` lists one library. `udf_delete` removes one library and `udf_flush` removes them all.
+
+```python
+script = "function hello(name) { return 'hello ' + name; } falkor.register('hello', hello);"
+
+await glide_graph.udf_load(client, "greetings", script)
+result = await glide_graph.query(client, "social", "RETURN greetings.hello('Alice')")
+print(result.rows)  # [['hello Alice']]
+
+print(await glide_graph.udf_list(client))
+# [GraphUdfLibrary(name='greetings', functions=['hello'], code=None)]
+print(await glide_graph.udf_list(client, library="greetings", with_code=True))
+# [GraphUdfLibrary(name='greetings', functions=['hello'], code="function hello(name) { return 'hello ' + name; } falkor.register('hello', hello);")]
+
+await glide_graph.udf_load(client, "greetings", script, replace=True)
+await glide_graph.udf_delete(client, "greetings")
+await glide_graph.udf_flush(client)
+```
+
+On a cluster, a load, delete or flush goes to every primary and succeeds only if all of them do. If some primaries fail, the others keep the change and the call raises one node's error: load again with `replace=True` to bring every primary to the same script. `udf_list` asks one primary.
+
+A library name with a NUL byte is refused before anything is sent. So is a library named `REPLACE` loaded without `replace=True`, and a `library=` filter named `WITHCODE`, since FalkorDB would read either name as a flag.
+
+## The schema cache
+
+To decode nodes and edges, the client needs each graph's label, relationship type and property names. It caches them per client and sends a hash of the cached names with each query, so FalkorDB sends the names again only when they changed. The cache holds the names of 256 graphs; `graph_schema_cache_size` in the client configuration changes that. It takes an `int` from 1 to 4294967295 and raises a `ConfigurationError` for anything else. The cache grows as graphs arrive, so a large size costs nothing until it is used.
+
+`get_graph_schema_cache_metrics` returns the client's counts:
+
+```python
+config = GlideClientConfiguration(addresses, graph_schema_cache_size=1000)
+client = await GlideClient.create(config)
+
+await glide_graph.query(client, "social", "CREATE (:Person {name: 'Alice'})")
+await glide_graph.ro_query(client, "social", "MATCH (p:Person) RETURN p")
+print(client.get_graph_schema_cache_metrics())
+# GraphSchemaCacheMetrics(hits=1, misses=1, replacements=0, evictions=0, entries=1)
+```
+
+* `hits`: replies that decoded with the cached names.
+* `misses`: replies that brought the names, because the client held none for the graph or held an older version. A graph that has no names yet answers every query as a miss.
+* `replacements`: misses that replaced names the client held.
+* `evictions`: graphs dropped because the cache was full.
+* `entries`: graphs held now. A graph name used in several databases counts once.
 
 ## Errors and limits
 
