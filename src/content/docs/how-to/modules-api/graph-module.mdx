@@ -7,7 +7,7 @@ import { ClientTab, ClientTabs } from '@components/client-tabs';
 
 [FalkorDB](https://www.falkordb.com/) is a graph database that runs as a module on Valkey. Its commands start with `GRAPH.`: a query is written in [Cypher](https://docs.falkordb.com/cypher/) and runs on a named graph, which is stored under a key.
 
-GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`, and for listing graphs, FalkorDB's settings, user-defined functions and indexes. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
+GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`, and for listing, deleting and copying graphs, FalkorDB's settings, user-defined functions, indexes and constraints. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
 
 ## Requirements
 
@@ -250,6 +250,57 @@ await glide_graph.drop_index(client, "social", index)
 * A range index with no properties or with one given twice is refused before anything is sent, and so is a label, type or property name that is empty or holds a backtick or a NUL byte. The error gives positions, not names.
 * `list_indices` raises FalkorDB's error for a graph that doesn't exist. It follows the client's read setting, so a replica may not list an index created just before.
 
+## Constraints
+
+`create_constraint`, `drop_constraint` and `list_constraints` manage unique and mandatory constraints (`GRAPH.CONSTRAINT` and `CALL db.constraints()`). Build one with `glide_graph.Constraint.unique` or `glide_graph.Constraint.mandatory`, on a label or relationship type and one or more properties. A unique constraint needs a range index on the same properties first, and FalkorDB refuses to drop that index while the constraint stands.
+
+```python
+import asyncio
+
+email = (glide_graph.node("Person"), ["email"])
+await glide_graph.create_index(client, "social", glide_graph.RangeIndex(*email))
+unique = glide_graph.Constraint.unique(*email)
+print(await glide_graph.create_constraint(client, "social", unique))
+# ConstraintStatus.PENDING
+mandatory = glide_graph.Constraint.mandatory(*email)
+await glide_graph.create_constraint(client, "social", mandatory)
+
+await asyncio.sleep(0.5)
+for listed in await glide_graph.list_constraints(client, "social"):
+    print(listed.constraint.kind, listed.status)
+# UNIQUE ConstraintStatus.OPERATIONAL
+# MANDATORY ConstraintStatus.FAILED (Alice and Bob have no email)
+
+for listed in await glide_graph.list_constraints(client, "social"):
+    await glide_graph.drop_constraint(client, "social", listed)
+```
+
+* `create_constraint` returns `ConstraintStatus.PENDING` at once, and FalkorDB then checks the data the graph already holds. `list_constraints` shows `UNDER_CONSTRUCTION` while it checks, then `OPERATIONAL`, or `FAILED` if the data breaks the constraint. A failed constraint stays listed until it is dropped. A create on a graph that doesn't exist creates the graph.
+* `list_constraints` returns a `GraphConstraint` for each constraint: its `constraint` and its `status`. A listed one can be passed to `drop_constraint` as it is, whatever its status. A kind this client doesn't know is listed as an `UnsupportedConstraint`.
+* FalkorDB's errors pass through as a `RequestError` and can quote the label or property: a missing index, a constraint that exists, or a name that isn't an ASCII identifier (FalkorDB 6.4 takes only letters, digits and `_` in a constraint).
+* No properties, a property given twice and a name the client can't write are refused before anything is sent, as for indexes.
+
+## Deleting and copying graphs
+
+`delete` deletes a graph with its indexes and constraints (`GRAPH.DELETE`), then drops the names the client cached for it. `copy` copies a graph to a new key (`GRAPH.COPY`): its nodes, edges, indexes and constraints.
+
+```python
+print(await glide_graph.copy(client, "social", "social_backup"))  # OK
+print(await glide_graph.delete(client, "social_backup"))  # OK
+```
+
+On a cluster client, both names of a copy must hash to the same slot, so give them a shared [hash tag](https://valkey.io/topics/cluster-spec/#hash-tags). Otherwise the server answers with a `CrossSlot` error and nothing is copied.
+
+```python
+await glide_graph.query(cluster_client, "{social}", "CREATE (:Person {name: 'Alice'})")
+await glide_graph.copy(cluster_client, "{social}", "{social}backup")
+result = await glide_graph.ro_query(cluster_client, "{social}backup", "MATCH (p) RETURN p.name")
+print(result.rows)  # [['Alice']]
+```
+
+* A graph that doesn't exist fails with FalkorDB's "Invalid graph operation on empty key", and a copy to a key that exists with "destination: key already exists". A name with a NUL byte is refused before anything is sent.
+* `GRAPH.COPY` takes no server timeout, so a copy waits for the client's request timeout. It takes about 0.6 s per million nodes on FalkorDB 6.4.1: copy a large graph with a longer `request_timeout`. After a `TimeoutError`, the server keeps copying.
+
 ## Errors and limits
 
 * **A value the client can't decode.** A query that returns a value this client version has no type for, such as a point, fails with a `RequestError` that gives the cell's row and column by position, counting from 1. The query has already run on the server by then, so a write is applied even though the call failed. Return the value's parts instead (`p.latitude`, `p.longitude`).
@@ -261,8 +312,8 @@ await glide_graph.drop_index(client, "social", index)
 
 ## Raw graph commands
 
-`GRAPH.*` commands sent with [custom commands](/concepts/client-features/custom-commands/) keep FalkorDB's raw replies and work on every client. Use them for the commands the module doesn't have yet, such as `GRAPH.DELETE` and `GRAPH.EXPLAIN`. See [command routing](/concepts/client-features/command-routing/) for where each one is sent in a cluster.
+`GRAPH.*` commands sent with [custom commands](/concepts/client-features/custom-commands/) keep FalkorDB's raw replies and work on every client. Use them for the commands the module doesn't have yet, such as `GRAPH.EXPLAIN` and `GRAPH.SLOWLOG`. See [command routing](/concepts/client-features/command-routing/) for where each one is sent in a cluster.
 
 ```python
-await client.custom_command(["GRAPH.DELETE", "social"])
+print(await client.custom_command(["GRAPH.SLOWLOG", "social"]))  # []
 ```
