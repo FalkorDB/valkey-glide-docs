@@ -7,7 +7,7 @@ import { ClientTab, ClientTabs } from '@components/client-tabs';
 
 [FalkorDB](https://www.falkordb.com/) is a graph database that runs as a module on Valkey. Its commands start with `GRAPH.`: a query is written in [Cypher](https://docs.falkordb.com/cypher/) and runs on a named graph, which is stored under a key.
 
-GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`, and for listing graphs, FalkorDB's settings and user-defined functions. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
+GLIDE has a graph module, `glide_graph`, for the two query commands, `GRAPH.QUERY` and `GRAPH.RO_QUERY`, and for listing graphs, FalkorDB's settings, user-defined functions and indexes. The client builds the server command and decodes FalkorDB's reply, so a result holds plain language values, not a raw nested reply.
 
 ## Requirements
 
@@ -222,6 +222,33 @@ print(client.get_graph_schema_cache_metrics())
 * `replacements`: misses that replaced names the client held.
 * `evictions`: graphs dropped because the cache was full.
 * `entries`: graphs held now. A graph name used in several databases counts once.
+
+## Indexes
+
+`create_index` and `drop_index` create and drop a range index (`CREATE INDEX` and `DROP INDEX`, sent with `GRAPH.QUERY`). `list_indices` lists a graph's indexes (`CALL db.indexes()`, sent with `GRAPH.RO_QUERY`). The index types are in `glide_graph`: a `RangeIndex` is on `glide_graph.node(label)` or `glide_graph.edge(relationship_type)`, and one or more properties.
+
+```python
+index = glide_graph.RangeIndex(glide_graph.node("Person"), ["name", "age"])
+print(await glide_graph.create_index(client, "social", index))  # OK
+await glide_graph.create_index(
+    client, "social", glide_graph.RangeIndex(glide_graph.edge("KNOWS"), ["since"])
+)
+await glide_graph.query(client, "social", "CREATE FULLTEXT INDEX FOR (p:Person) ON (p.name)")
+
+for listed in await glide_graph.list_indices(client, "social"):
+    print(listed.index)
+# RangeIndex(on=Entity(kind='NODE', name='Person'), properties=('name', 'age'))
+# UnsupportedIndex(kind='FULLTEXT', entity_type='NODE', name='Person', properties=('name',))
+# RangeIndex(on=Entity(kind='EDGE', name='KNOWS'), properties=('since',))
+
+await glide_graph.drop_index(client, "social", index)
+```
+
+* `create_index` creates the graph if it doesn't exist, and returns before the index is built. An index that exists already raises FalkorDB's `RequestError`, as does dropping one that doesn't.
+* `list_indices` returns a `GraphIndex` for each label or type and kind: its `index`, its `status` and FalkorDB's `info` map. `status.state` is `OPERATIONAL` or `UNDER_CONSTRUCTION`; while the index builds, `status.indexed` and `status.total` count the entities. A range index holds every range-indexed property of its label or type. A listed `GraphIndex` can be passed to `drop_index` as it is.
+* Only range indexes can be created and dropped so far. `list_indices` shows a full-text or vector index as an `UnsupportedIndex`: create and drop those with a query, as above. Passing one to `drop_index` raises a `RequestError` before anything is sent.
+* A range index with no properties or with one given twice is refused before anything is sent, and so is a label, type or property name that is empty or holds a backtick or a NUL byte. The error gives positions, not names.
+* `list_indices` raises FalkorDB's error for a graph that doesn't exist. It follows the client's read setting, so a replica may not list an index created just before.
 
 ## Errors and limits
 
