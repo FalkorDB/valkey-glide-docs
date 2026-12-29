@@ -3,7 +3,7 @@ title: Modules API
 description: Learn how GLIDE support Valkey modules through dedicated interfaces.
 ---
 
-Valkey Modules extend Valkey's core commands and functionality. GLIDE provides dedicated typed APIs for the JSON and Search modules.
+Valkey Modules extend Valkey's core commands and functionality. GLIDE provides dedicated typed APIs for the JSON and Search modules, and for FalkorDB graph queries.
 
 :::note[Custom Modules]
 Unsupported or custom modules can still be accessed by directly making commands through the [Custom Commands API](/concepts/client-features/custom-commands/).
@@ -30,6 +30,7 @@ Below are the supported Valkey Modules and their minimum required GLIDE client v
 | ---------- | ------ | ---- | ---- | ---- | ---- | ---- | ---- |
 | **JSON**   | 0.3+   | 1.2+ | 1.2+ | 2.4+ | 1.1+ | 1.1+ | N/A  |
 | **SEARCH** | 1.2+   | 1.2+ | 1.2+ | 2.4+ | 1.1+ | 1.1+ | 1.1+ |
+| **FalkorDB graph** | 2.8+ | N/A | N/A | N/A | N/A | N/A | N/A |
 
 ## What's Next
 
@@ -37,3 +38,4 @@ For examples on how to use the support modules, check out the following pages:
 
 * [Working with JSON Data](/how-to/modules-api/json-module/)
 * [Working with Valkey Search](/how-to/modules-api/search-module/)
+* [Working with FalkorDB Graphs](/how-to/modules-api/graph-module/)
