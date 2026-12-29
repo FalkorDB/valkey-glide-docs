@@ -85,6 +85,12 @@ FalkorDB values map to Python values as follows:
 | node | `Node(id, labels, properties)` |
 | edge | `Edge(id, relationship_type, source, destination, properties)` |
 | path | `Path(nodes, edges)` |
+| point | `Point(latitude, longitude)` |
+| vector (`vecf32`) | `list` of `float` |
+| datetime (`localdatetime`) | `datetime.datetime`, in UTC |
+| date | `datetime.date` |
+| time (`localtime`) | `datetime.time` |
+| duration | `GraphDuration(total_seconds)` |
 
 ```python
 result = await glide_graph.ro_query(
@@ -95,7 +101,7 @@ print(result.rows[0])  # [[1, 2.5, 'x', True, None], {'a': 1, 'b': [2]}]
 
 ## Parameters
 
-Pass values as parameters rather than writing them into the query: `params=` is a mapping, and the query refers to each entry as `$name`. A parameter can be `None`, a `bool`, an `int` in the 64-bit range, a `float`, a `str`, a `list` or `tuple`, or a mapping with `str` keys, nested up to 100 levels. If the query has a syntax error, FalkorDB's message shows the query with `CYPHER …` in place of the parameters, so it doesn't quote their values.
+Pass values as parameters rather than writing them into the query: `params=` is a mapping, and the query refers to each entry as `$name`. A parameter can be `None`, a `bool`, an `int` in the 64-bit range, a `float`, a `str`, a `list` or `tuple`, or a mapping with `str` keys, nested up to 100 levels; [points, vectors and temporal values](#points-vectors-and-temporal-values) are built in the query instead. If the query has a syntax error, FalkorDB's message shows the query with `CYPHER …` in place of the parameters, so it doesn't quote their values.
 
 ```python
 result = await glide_graph.ro_query(
@@ -143,6 +149,55 @@ result = await glide_graph.ro_query(
     client, "social", "MATCH (n) WHERE id(n) = $id RETURN n.name", params={"id": a.id}
 )
 print(result.rows)  # [['Alice']]
+```
+
+## Points, vectors and temporal values
+
+A point comes back as a `Point`, a 32-bit float vector as a `list` of `float`, and temporal values as Python's own types: a datetime as a `datetime.datetime` in UTC, a date as a `datetime.date`, a time as a `datetime.time`, and a duration as a `GraphDuration`. `Point` and `GraphDuration` are exported from `glide` and `glide_sync`.
+
+```python
+result = await glide_graph.ro_query(
+    client,
+    "social",
+    "RETURN point({latitude: 32.0705, longitude: 34.8191}) AS p, vecf32([1.5, 2.0]) AS v, "
+    "localdatetime('2026-12-29T10:30:00') AS dt, date('2026-12-29') AS d, "
+    "localtime('10:30:00') AS t, duration('P1DT2H') AS dur",
+)
+p, v, dt, d, t, dur = result.rows[0]
+print(p)  # Point(latitude=32.070499420166016, longitude=34.81909942626953)
+print(v)  # [1.5, 2.0]
+print(repr(dt))  # datetime.datetime(2026, 12, 29, 10, 30, tzinfo=datetime.timezone.utc)
+print(repr(d), repr(t))  # datetime.date(2026, 12, 29) datetime.time(10, 30)
+print(dur.total_seconds, dur.days, dur.hours)  # 93600 1 2
+```
+
+* FalkorDB stores each coordinate of a point as a 32-bit float, so `32.0705` reads back as `32.070499420166016`. Points compare by value and are hashable.
+* Temporal values are in whole seconds.
+* A `GraphDuration` holds `total_seconds`. Its `years`, `months`, `days`, `hours`, `minutes` and `seconds` split that as falkordb-py does, counting calendar months from 1970-01-01. FalkorDB builds `duration({months: 1})` as 31 days. Durations compare and order by `total_seconds`.
+* FalkorDB keeps dates and datetimes outside years 1 to 9999, which Python can't hold. A query that returns one fails with a `RequestError` that gives the cell's row and column by position, counting from 1. The query has run on the server by then, so a write is applied. Return its parts or a string instead, such as `d.year` or `toString(d)`.
+
+FalkorDB takes no parameter of these types, and passing a `Point`, a `date` or another such value raises a `TypeError` before anything is sent. Build the value in the query from plain parameters: `point($p)` with a map of `latitude` and `longitude`, `vecf32($v)` with a list of numbers, `date($s)`, `localdatetime($s)` or `localtime($s)` with a string, and `duration($m)` with a map such as `{"days": 14}`.
+
+```python
+await glide_graph.query(
+    client,
+    "social",
+    "MATCH (p:Person {name: 'Alice'}) SET p.home = point($home), p.embedding = vecf32($v), "
+    "p.joined = localdatetime($joined), p.trial = duration($trial)",
+    params={
+        "home": {"latitude": 32.0705, "longitude": 34.8191},
+        "v": [0.25, 0.5],
+        "joined": "2026-12-29T10:30:00",
+        "trial": {"days": 14},
+    },
+)
+result = await glide_graph.ro_query(
+    client, "social", "MATCH (p:Person {name: 'Alice'}) RETURN p.home, p.embedding, p.joined, p.trial"
+)
+print(result.rows[0])
+# [Point(latitude=32.070499420166016, longitude=34.81909942626953), [0.25, 0.5],
+#  datetime.datetime(2026, 12, 29, 10, 30, tzinfo=datetime.timezone.utc),
+#  GraphDuration(total_seconds=1209600)]
 ```
 
 ## Listing graphs and changing settings
@@ -329,8 +384,8 @@ print(result.rows)  # [[3]]: the profile ran the write
 
 ## Errors and limits
 
-* **A value the client can't decode.** A query that returns a value this client version has no type for, such as a point, fails with a `RequestError` that gives the cell's row and column by position, counting from 1. The query has already run on the server by then, so a write is applied even though the call failed. Return the value's parts instead (`p.latitude`, `p.longitude`).
-* **Error messages never quote your data.** Errors name positions, not values or column names, which can hold user data.
+* **A value the client can't decode.** A query that returns a value Python can't hold, such as a date after year 9999, fails with a `RequestError` that gives the cell's row and column by position, counting from 1. The query has already run on the server by then, so a write is applied even though the call failed. Return the value's parts instead (`d.year`).
+* **Error messages never quote your data.** The client's own errors name positions, not values or column names, which can hold user data. FalkorDB's errors pass through as the server wrote them.
 * **Nesting.** A value can nest at most 48 lists or maps. A deeper one fails only that call, with a `RequestError`, after the query has run on the server.
 * **Timeouts.** Without `server_timeout=`, a call waits for the client's request timeout. A query that outlasts the client's wait fails with a `TimeoutError` while it keeps running on the server, so a write's outcome is then unknown.
 * **NUL bytes.** A graph name or a query that holds a NUL byte is refused before anything is sent, since FalkorDB would cut it there.
